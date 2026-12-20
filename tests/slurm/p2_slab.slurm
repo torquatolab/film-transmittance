@@ -13,7 +13,7 @@
 set -euo pipefail
 export PATH=/scratch/gpfs/TORQUATO/sd2402/conda_envs/film-meep/bin:$PATH
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
-repo=${REPO:-/scratch/gpfs/TORQUATO/sd2402/film-worktrees/p2}
+repo=${REPO:-${SLURM_SUBMIT_DIR:?Submit from the repository root}}
 outdir=/scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p2/slab
 if [ -n "${ARGS:-}" ]; then
 	python "$repo/tests/test_voxel_slab.py" --outdir "$outdir" $ARGS

@@ -192,7 +192,7 @@ def run_stage(args, res: float, avg: bool, ref: bool, tag: str, geometry_kind: s
 	sim = mp.Simulation(cell_size=mp.Vector3(Lx, Ly, cell_height), force_complex_fields=True,
 						boundary_layers=[mp.PML(thickness=PML_thickness, direction=mp.Z)],
 						geometry=geometry, Courant=courant, sources=sources,
-						k_point=mp.Vector3(), resolution=res,
+						k_point=mp.Vector3(), resolution=res, ensure_periodicity=(geometry_kind == "blocks"),
 						eps_averaging=(eps_avg if geometry_kind == "blocks" else True))
 	trans = sim.add_flux(fcen, fwidth, args.nfreqs, mp.FluxRegion(
 		center=mp.Vector3(0, 0, z_pos_detector - z_center_offset), size=mp.Vector3(Lx, Ly, 0)))

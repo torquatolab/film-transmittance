@@ -14,7 +14,8 @@ cd "${SLURM_SUBMIT_DIR:?Submit from the package directory}"
 module purge
 module load anaconda3/2026.7
 source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate film-meep
+# FILM_ENV: environment name, or its full path if it was created with "conda create -p".
+conda activate "${FILM_ENV:-film-meep}"
 set -u
 # Use the conda environment's MPICH launcher with its matching Meep build.
 # This starter script intentionally stays on one node.

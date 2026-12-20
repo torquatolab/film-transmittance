@@ -10,7 +10,7 @@
 #SBATCH --output=/scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p4/%x-%j.out
 set -uo pipefail
 export PATH=/scratch/gpfs/TORQUATO/sd2402/conda_envs/film-meep/bin:$PATH
-CODE=${CODE:-/scratch/gpfs/TORQUATO/sd2402/film-worktrees/p4}
+CODE=${CODE:-${SLURM_SUBMIT_DIR:?Submit from the repository root}}
 W=/scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p4
 GOLD=/scratch/gpfs/TORQUATO/sd2402/film-audit/out_new
 # harness.sh (a copy) resolves ../../packing.txt from OUT/D, i.e. $W/packing.txt

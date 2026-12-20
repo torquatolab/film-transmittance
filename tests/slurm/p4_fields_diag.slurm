@@ -16,7 +16,7 @@
 set -uo pipefail
 export PATH=/scratch/gpfs/TORQUATO/sd2402/conda_envs/film-meep/bin:$PATH
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
-CODE=${CODE:-/scratch/gpfs/TORQUATO/sd2402/film-worktrees/p4}
+CODE=${CODE:-${SLURM_SUBMIT_DIR:?Submit from the repository root}}
 V=/scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p4
 REF=$V/fields/ag_full
 W=$V/fields_diag

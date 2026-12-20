@@ -11,7 +11,7 @@
 set -euo pipefail
 export PATH=/scratch/gpfs/TORQUATO/sd2402/conda_envs/film-meep/bin:$PATH
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
-repo=${REPO:-/scratch/gpfs/TORQUATO/sd2402/film-worktrees/p2}
+repo=${REPO:-${SLURM_SUBMIT_DIR:?Submit from the repository root}}
 out=/scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p2
 mkdir -p "$out"
 python "$repo/tests/test_voxel_geometry.py" --json "$out/geometry_${SLURM_JOB_ID}.json" ${ARGS:-}
