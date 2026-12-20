@@ -10,7 +10,7 @@
 # over 380-780 nm, -no_fields.  For every rank count (mpirun from PATH for > 1 rank):
 #   - final table with -snapshot_dt is bytewise identical to the table without it;
 #   - snapshot files appear exactly at k*DT <= stop time;
-#   - the snapshot at the stop time equals the final table apart from the "# stopped:" line;
+#   - the snapshot at the stop time equals the final table apart from the "# stopped:" and "# T, R outside" lines;
 #   - -dft_tol 1e-20 -maxt 49.999 stops at the ceiling and says so in the header;
 #   - -ref with -snapshot_dt writes no snapshots.
 # Once (1 rank): a run stopping on DFT convergence says "dft converged"; argument rejections.
@@ -72,7 +72,7 @@ def check_snapshots(d, saveas, log, dt, ranks):
 	check(sorted(files) == sorted(expect), "{0} ranks {1}: snapshot files == k*{2:g} <= {3} ({4})".format(
 		saveas, ranks, dt, t_stop, expect))
 	final_lines = read_bytes(final).splitlines(keepends=True)
-	stripped = b"".join(l for l in final_lines if not l.startswith(b"# stopped:"))
+	stripped = b"".join(l for l in final_lines if not l.startswith((b"# stopped:", b"# T, R outside")))
 	for name in files:
 		data = np.loadtxt(os.path.join(snapdir, name))
 		if data.shape != (201, 4):

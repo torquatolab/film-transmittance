@@ -19,6 +19,7 @@ cannot see `/tmp`. Launch MPI with the environment's `mpirun`, not `srun python`
 | `test_voxel_integration.py` | Voxel runs end to end, reference refusals, wrapper, `-normal_axis`, TIFF crops, regression comparison |
 | `test_voxel_crosscheck.py` | Voxelized `examples/one_disk.txt` vs the disk path |
 | `test_snapshots.py` | `-snapshot_dt` leaves the final table unchanged, snapshot times and contents, `stopped:` header line (1, 2, 4 ranks) |
+| `test_solver_options.py` | `-boundary`, `-pml_stretch`, `-real_fields`, `-unit_cell`, the unphysical-spectrum warning, checkpoint refusal or resume, and that a sample run refuses a reference with other solver settings |
 | `test_average_spectra.py` | `average_spectra.py` means, spreads, bands, maxt-ceiling flags and rejections on synthetic tables |
 
 Every script exits nonzero on failure.

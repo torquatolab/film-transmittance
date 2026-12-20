@@ -11,6 +11,7 @@ import meep as mp
 import numpy as np
 import argparse
 
+import ctypes
 import os
 import time
 import json
@@ -38,6 +39,7 @@ C0 = 299_792_458.0 # speed of light in vacuum (m/s)
 hbar2eV = 6.582119569e-16 # eV * s
 a0 = 1e-6 # 1 micron (unit length)
 SUM_RULE_TOL = 0.05
+BALANCE_TOL = 0.01 # voxel spectra: flag wavelengths whose T, R or T + |R| - 1 is off by more
 
 def ConvertPacking2Geometry(filename: str, phi2:float, material_particle: mp.Medium, is_packing: bool=True, scale: float=1.0, material_matrix: mp.Medium=mp.Medium(epsilon=1.0), particle_shape = "disk"):
 	'''
@@ -96,6 +98,53 @@ def _flux_table(trans, refl, inc_flux):
 	return wl, Ts, Re, Inc
 
 
+# meep::fields::assert_checkpointable(), which only the patch in patches/ adds.
+PATCH_SYMBOL = '_ZN4meep6fields21assert_checkpointableEv'
+
+
+def _meep_restores_checkpoints(library=None):
+	"""True if the loaded libmeep has the checkpoint patch.
+
+	Stock Meep 1.31 restores only part of the DFT monitors, so a resumed run reports
+	T near 0 and signed R near +1 without any error, for dielectrics as well as metals.
+	"""
+	# a symbol lookup on _meep.so also searches the libmeep it is linked to
+	return hasattr(ctypes.CDLL(library or mp._meep.__file__), PATCH_SYMBOL)
+
+
+def _is_lossless(args):
+	"""True when both phases are plain dielectric constants, so T + |R| must equal 1."""
+	try:
+		return float(args.eps) > 0 and float(args.eps_ref) > 0
+	except ValueError:
+		return False
+
+
+def _spectrum_problems(wavelengths, T, R, lossless):
+	"""Return (header line, warning or None) describing how physical a spectrum is.
+
+	R is the signed column (physical reflectance = -R).  A value outside [0, 1] by more
+	than BALANCE_TOL is impossible for a passive film; with lossless phases so is
+	|T + |R| - 1| > BALANCE_TOL.  Either means an unfinished or unstable run.
+	"""
+	physical_r = -np.asarray(R)
+	bad = ~np.isfinite(T) | ~np.isfinite(physical_r)
+	for value in (T, physical_r):
+		bad |= (value < -BALANCE_TOL) | (value > 1 + BALANCE_TOL)
+	line = "T, R outside [0, 1]: {0} of {1} wavelengths".format(int(bad.sum()), len(T))
+	if lossless:
+		balance = np.abs(T + physical_r - 1)
+		worst = int(np.argmax(np.where(np.isfinite(balance), balance, np.inf)))
+		line += "; energy balance max {0:.1e} at {1:.4f}, median {2:.1e}".format(
+			balance[worst], wavelengths[worst], np.median(balance))
+		bad |= ~(balance <= BALANCE_TOL)
+	warning = None
+	if bad.any():
+		warning = "WARNING: {0} of {1} wavelengths are unphysical by more than {2:g} ({3})".format(
+			int(bad.sum()), len(T), BALANCE_TOL, line)
+	return line, warning
+
+
 def _save_table(filename, result, header):
 	"""Master-only write of a spectrum table (same format for final table and snapshots)."""
 	return _master_save(np.savetxt, filename, result, fmt='%1.6e',
@@ -116,6 +165,11 @@ def _flux_metadata_path(sim, stem):
 VOXEL_SUFFIXES = ('.npz', '.tif', '.tiff')
 # Reference-metadata keys that must match between the -ref and the sample run.
 GEOMETRY_META_KEYS = ('voxel_sha256', 'crop', 'voxel_size', 'normal_axis', 'cell')
+# Solver settings that must also match.  References written before these were recorded
+# carry no "settings" entry and are accepted as before.
+SETTINGS_KEYS = ('res', 'ks', 'nfreqs', 'polarization', 'dsrc', 'ddet', 'dpml', 'tpml',
+				 'boundary', 'pml_stretch', 'real_fields')
+VOXEL_PML_STRETCH = 3.0 # default -pml_stretch for voxel input
 
 
 def _is_voxel_input(load):
@@ -164,6 +218,12 @@ def _geometry_mismatches(metadata, geometry_meta, voxel_input):
 		if metadata[key] != current[key]:
 			problems.append("{0}: reference {1!r}, current {2!r}".format(
 				key, metadata[key], current[key]))
+	if "settings" in metadata and "settings" in geometry_meta:
+		now = json.loads(json.dumps(geometry_meta["settings"]))
+		for key in SETTINGS_KEYS:
+			if metadata["settings"].get(key) != now[key]:
+				problems.append("{0}: reference {1!r}, current {2!r}".format(
+					key, metadata["settings"].get(key), now[key]))
 	return problems
 
 
@@ -197,7 +257,7 @@ def _require_matching_flux_layout(sim, stem, geometry_meta=None, voxel_input=Fal
 				if problems:
 					ok = False
 					sys.stderr.write(
-						"REFUSING: {0} describes a different structure or cell: {1}\n".format(
+						"REFUSING: {0} describes a different structure, cell or solver setting: {1}\n".format(
 							path, "; ".join(problems)))
 	ok = mp.broadcast(0, ok)
 	if not ok:
@@ -226,9 +286,12 @@ def main(args):
 
 	h = args.tfilm
 	voxel_input = _is_voxel_input(args.load)
+	if args.pml_stretch is None:
+		args.pml_stretch = VOXEL_PML_STRETCH if voxel_input and args.boundary == 'pml' else 1.0
 	geometry_meta = {"voxel_sha256": None, "crop": None, "voxel_size": None,
 					 "normal_axis": None, "eps": str(args.eps), "eps_ref": str(args.eps_ref),
-					 "fields_mode": _fields_mode(args)}
+					 "fields_mode": _fields_mode(args),
+					 "settings": {key: getattr(args, key) for key in SETTINGS_KEYS}}
 	if voxel_input:
 		# The film thickness and the lateral cell come from the data, so the voxels are
 		# loaded before any z position is derived from h.  Imported here so runs without
@@ -247,6 +310,12 @@ def main(args):
 						"length {3}".format(start, stop, axis, voxels.shape[axis]))
 		oriented = voxel_geometry.orient(voxels, normal_axis=args.normal_axis, crop=args.crop)
 		del voxels
+		if args.unit_cell:
+			_full = oriented.shape[:2]
+			_px, _py = voxel_geometry.lateral_period(oriented)
+			oriented = oriented[:_px, :_py].copy()
+			print("-unit_cell: lateral cell {0} x {1} voxels reduced to {2} x {3}".format(
+				_full[0], _full[1], _px, _py))
 		h = args.voxel_size*oriented.shape[2]
 		if args.tfilm_given and abs(args.tfilm - h) > 1e-9:
 			raise SystemExit("ERROR: -tfilm {0:g} differs from the voxel data thickness "
@@ -379,7 +448,8 @@ def main(args):
 			f1 += 2*f_intv
 			f2 += 2*f_intv
 		
-	pml_layers = [mp.PML(thickness=PML_thickness, direction=mp.Z)]
+	boundary_type = mp.Absorber if args.boundary == 'absorber' else mp.PML
+	pml_layers = [boundary_type(thickness=PML_thickness, direction=mp.Z, mean_stretch=args.pml_stretch)]
 	if args.fullprofile:
 		LL = cell_height - 2*PML_thickness - 2*args.dpml
 		nonpml_vol_center = 0.0
@@ -406,9 +476,11 @@ def main(args):
 	cell = mp.Vector3(Lx, Ly, cell_height)
 
 	sim = mp.Simulation(cell_size=cell,
-				force_complex_fields=True,
+				force_complex_fields=not args.real_fields,
 				boundary_layers=pml_layers,
 				geometry=geometry,
+				# the voxel block is already periodic (voxel_geometry.film_geometry)
+				ensure_periodicity=not voxel_input,
 #				dimensions=1,
 				Courant=Courant_parameter,
 				sources=sources,
@@ -952,7 +1024,10 @@ def main(args):
 					if voxel_input:
 						# How the run ended, as a header line above the column names.
 						_head, _columns = header.rsplit('\n', 1)
-						table_header = "{0}\nstopped: {1}\n{2}".format(_head,
+						_quality, _warning = _spectrum_problems(wl, Ts, Re, _is_lossless(args) and not args.JouleHeating)
+						if _warning and mp.am_master():
+							print(_warning, flush=True)
+						table_header = "{0}\n{1}\nstopped: {2}\n{3}".format(_head, _quality,
 							"maxt ceiling" if stopped_at_maxt else "dft converged", _columns)
 					_abort_if_write_failed(_save_table(filename, result, table_header),
 						"transmittance write")
@@ -1023,7 +1098,7 @@ if __name__ == '__main__':
 
 	parser.add_argument('-JouleHeating', action = 'store_true', default=False, help='Add Joule heating calculation')
 	parser.add_argument('-ScattPower', action = 'store_true', default=False, help='Add Scattering power calculation')
-	parser.add_argument('-checkpoint', action='store_true', default=False, help='write restart checkpoints, and resume from one if present. Requires the dispersive-media dump/load patch (patches/); a STOCK libmeep loads a patched checkpoint silently with P=0, so preflight with install_patched_libmeep.sh --check')
+	parser.add_argument('-checkpoint', action='store_true', default=False, help='write restart checkpoints, and resume from one if present. Requires the dispersive-media dump/load patch (patches/); rejected at startup if the loaded libmeep is not patched')
 	parser.add_argument('-checkpoint_interval', type=float, default=6.0, help='wall-clock hours between checkpoints (default: 6)')
 
 	parser.add_argument('-scale2sim', type=float, default=1.0, help='scaling factor from the input geometry to the sample in simulation')
@@ -1057,6 +1132,10 @@ if __name__ == '__main__':
 	parser.add_argument('-voxel_key', type=str, default='g', help='voxel input: array name inside an .npz file (default: g)')
 	parser.add_argument('-crop', type=str, default=None, help='voxel input: z0:z1,y0:y1,x0:x1 crop in STORED axis order, half-open (default: none)')
 	parser.add_argument('-interface_averaging', action='store_true', default=False, help='voxel input: MaterialGrid subpixel averaging (do_averaging=True)')
+	parser.add_argument('-unit_cell', action='store_true', default=False, help='voxel input: if the array repeats exactly along x or y, simulate one period (same spectrum, smaller cell)')
+	parser.add_argument('-pml_stretch', type=float, default=None, help='mean real coordinate stretch of the PML (Meep mean_stretch): s acts like a PML s times thicker at no extra cost, which removes the late-time growth of films with diffracted orders (default: 3 for voxel input, else 1)')
+	parser.add_argument('-boundary', choices=('pml', 'absorber'), default='pml', help='absorbing layer at both z ends (thickness -tpml)')
+	parser.add_argument('-real_fields', action='store_true', default=False, help='real instead of complex time-domain fields: half the memory and work, same spectrum')
 	# None marks "-tfilm not given"; it is replaced by the 0.1 default right after parsing,
 	# so runs without voxel input see exactly the same value as before.
 	parser.set_defaults(tfilm=None)
@@ -1089,7 +1168,8 @@ if __name__ == '__main__':
 	else:
 		_given = [f for f, v in (('-voxel_size', args.voxel_size is not None),
 								 ('-crop', args.crop is not None),
-								 ('-interface_averaging', args.interface_averaging)) if v]
+								 ('-interface_averaging', args.interface_averaging),
+								 ('-unit_cell', args.unit_cell)) if v]
 		if _given:
 			raise SystemExit("{0} only apply to voxel input (-load .npz/.tif/.tiff)".format(", ".join(_given)))
 	# --- end voxel input (I1) ---
@@ -1138,6 +1218,10 @@ if __name__ == '__main__':
 		# a TypeError after the structure is built (or loaded from the checkpoint).
 		raise SystemExit("-checkpoint requires -dft_nconsec >= 2: the stock single-check "
 			"stopping condition cannot carry its convergence history across a restart")
+	if args.checkpoint and not _meep_restores_checkpoints():
+		raise SystemExit("-checkpoint needs the patched libmeep: this one would resume with lost "
+			"spectrum data and report wrong T and R. See patches/README.md; "
+			"patches/install_patched_libmeep.sh installs it")
 	# Validate salvage arguments BEFORE main() builds the simulation: at res 3500
 	# _set_materials plus the checkpoint load cost well over an hour, and a missing
 	# flag that surfaces as a NameError after that wastes a six-node allocation.

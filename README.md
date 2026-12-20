@@ -15,6 +15,7 @@ film; see "Voxel input" below.
 | `film_fdtd_utils.py` | Helpers: pattern-file readers, geometry, materials, Courant factor, stopping condition |
 | `run_spectrum.sh` | Runs the reference and sample stages with shared settings |
 | `della.slurm` | Princeton Della batch template for `run_spectrum.sh` |
+| `della_voxel.slurm` | The same for a full-size voxel film (16 ranks, spectra only), optionally crop-averaged |
 | `voxel_io.py` | Voxel input: reads `.npz`/`.tif` arrays, checks JSON sidecar fractions |
 | `voxel_geometry.py` | Voxel input: axis orientation, crop, MaterialGrid film, grid alignment |
 | `voxel_crop.py` | Chooses lateral crops of a non-periodic stack with well-matching faces |
@@ -64,7 +65,9 @@ reference files together in the run directory: `incident_inc_flux.npy`,
 `-tempname`, here `incident`).
 Use the same geometry input (even for `-ref`), cell, resolution, source,
 frequencies, monitor layout, Meep build, and MPI rank count for both stages.
-The code checks the saved rank count but does not validate every parameter.
+The sample run refuses a reference written with a different rank count, structure, cell,
+resolution, wavelength range, polarization, z spacing, boundary, or field type. The Meep
+build and `-eps`/`-eps_ref` are not checked.
 Use a new directory whenever parameters change; do not run two jobs in one directory.
 
 ## Output and customization
@@ -139,29 +142,41 @@ INPUT=stack.tif VOXEL_SIZE=0.01 MAXT=<family value> CROP=0:258,0:57,16:134 bash 
 ```
 
 The voxel example in `run_spectrum.sh` uses the production settings: `-res 100`,
-`-tpml 1.5` (PML 1.17 micrometers thick), 201 frequencies over 380–780 nm
+`-tpml 1.5 -pml_stretch 3` (PML 1.17 micrometers thick), 201 frequencies over 380–780 nm
 (`NFREQS` overrides), `-dsrc 0.4 -ddet 0.2 -dpml 0.3`, and `-dft_tol 1e-8
 -dft_nconsec 3`. `MAXT` has no default for voxel input: these structures
 generally do not meet the DFT stopping criterion and stop at the ceiling, so the
 ceiling is a fixed value per structure family, taken from convergence runs.
-The script's own argparse defaults, and the non-voxel example, are unchanged.
+`-pml_stretch` defaults to 3 for any voxel input and to 1 otherwise; the non-voxel
+example is unchanged.
 
-| Family (voxel size 10 nm, n = 1.55, res 100) | `MAXT` | Basis |
+| Family (voxel size 10 nm, n = 1.55, res 100) | `MAXT` | Settled by (run length) |
 |---|---|---|
-| SHU packings (`data/shu`, 256³) | 200 | settled by t = 150 (dense φ₂ = 0.45) and 50 (dilute φ₂ = 0.05) |
-| Disordered benchmarks (GRF; DHU/DRM untested) | 200 | GRF settled by t = 125 |
-| Periodic benchmarks (TPMS, channels) | 1125 | SquareChannel settled by t = 900; SchoenG never settles (see below) |
-| TIFF stacks, crop-averaged spectrum | 750 | 4-crop DarkGreen average settled by t = 600; single crops do not |
+| SHU packings (`data/shu`, 256³) | 200 | t = 150 (dense, φ₂ = 0.45), 50 (dilute, φ₂ = 0.05) (400) |
+| GRF, 256³ | 200 | 125 (800) |
+| DHU and DRM, 192³ | 200 | 150 and 100 (400) |
+| MRJ, 512³ | 350, provisional | 250 (only 300, too short to confirm) |
+| Periodic: gyroid, Schwarz P and D, square channel | 2500 | 575–1950 (2000–4000), see below |
+| Periodic: circular channel | 2800 | 2250 (4000) |
+| TIFF stacks, crop-averaged spectrum | 2000 | 1600 for the average of 4 DarkGreen crops (3000) |
 
 "Settled" means that from that time to the end of a much longer run, every
 20-band average of T and R changed by at most 0.01, the median per-wavelength
 change of T was at most 0.002, and the band-averaged T + |R| − 1 was within
-0.01; `MAXT` is that time rounded up to a multiple of 50 and multiplied by 1.25.
-Individual wavelengths near diffraction thresholds of the lateral period
-(λ = L/√(m² + n²)) can still move by 0.01–0.03 (up to 0.07 for SquareChannel near
-689 nm, a slowly beating guided resonance). These values come from two SHU
-files, three benchmarks, and one TIFF stack; check a new family with
-`-snapshot_dt` before a campaign.
+0.01; `MAXT` is that time rounded up to a multiple of 50 and multiplied by 1.25, then
+rounded up for the table.
+Single periodic structures settled at: gyroid 1950, 1200, 575 (φ₂ = 0.3, 0.5, 0.7), Schwarz P
+750, Schwarz D 900, square channel 1525, 900, 1000 (φ₂ = 0.3, 0.5, 0.7).
+
+Single wavelengths on narrow resonances settle much later. After 1.25 times its own settled
+time, T or R of a periodic film still moved by up to 0.12 (circular channel, 689 nm), and by
+more than 0.01 at 1–11% of wavelengths; for the SHU, GRF, DHU and DRM films it moved by at most
+0.03. Three of the four single DarkGreen crops did not settle by t = 3000: one resonance at 677 nm decays with a time constant of about 4700, and T + |R|
+there is still 0.23 below 1 (energy stored in the film, not growth). For band averages of T
+and R alone the 4-crop average is within 0.01 from t = 50; the energy balance is what needs 1600.
+The table rests on one or two files per family; check a new family with `-snapshot_dt`
+before a campaign.
+
 The voxel spectrum header records how the run ended: `# stopped: maxt ceiling`
 or `# stopped: dft converged`.
 
@@ -173,7 +188,26 @@ snapshot header has no `stopped:` line). The final table is unchanged by the
 option. Comparing snapshots shows when T and R stop changing, which is how a
 family's `MAXT` is chosen.
 
-The array is placed with `mp.MaterialGrid`, one sample per voxel. Use
+Two options make voxel runs cheaper. `run_spectrum.sh` turns both on for voxel input;
+`REAL_FIELDS=0` or `UNIT_CELL=0` turns one off:
+
+- `-real_fields` uses real instead of complex time-domain fields. On one gyroid unit cell
+  it was 2.5 times faster (1.9 times for a 256³ film on 32 ranks), and T differed by at most 9e-5 at t = 1000. In a run stopped
+  while the film still rings the two differ more (0.008 at t = 50), but by far less than
+  the error from stopping early.
+- `-unit_cell` simulates one lateral period when the array repeats exactly along x or y
+  (16 times fewer cells for the 256³ benchmarks with four periods per side). Arrays that do
+  not repeat are unchanged.
+
+The voxel spectrum header also records how many wavelengths have T or R outside [0, 1]
+and, for lossless films, the energy balance; the run prints a warning if either is off by
+more than 0.01. A balanced spectrum is not proof of accuracy: reflections from the z
+boundary conserve energy too.
+
+The array is placed with `mp.MaterialGrid`, one sample per voxel, and wraps around at the
+lateral cell edges. The film is raised by 1e-8 pixel so that exactly one of its two outer
+faces counts as film. Before December 2026 rounding decided this, and some combinations of
+thickness, `-tpml`, and `-ks` gave a film one E_z layer too thick. Use
 `-res` equal to an integer multiple of `1/voxel_size`: the lateral block centre
 and the film z position are shifted by at most half a pixel so voxel faces lie
 midway between grid nodes (the log prints the shift). Keep
@@ -209,11 +243,11 @@ frequency bands, each with the mean and spread over crops of the band-averaged
 T and R, for single-number or colour use. The crops overlap, so their spread
 indicates the sensitivity to the crop choice, not an independent error bar.
 
-**Known limitations (validation of 2026-09-17 and 2026-09-18).**
+**Known limitations.**
 For cells whose lateral period exceeds the wavelength, the former z padding
 (`-tpml 0.5`) was not adequate: a periodic unit cell gave an unphysical
 T = -0.052 near a diffraction cutoff, and a TIFF crop grew without bound after
-t ~ 250. `-tpml 1.5`, now the voxel default, removed both. Runs of these
+t ~ 250; the voxel example now uses `-tpml 1.5`. Runs of these
 structures do not meet the DFT stopping criterion and stop at `MAXT`, so the
 ceiling must be chosen and checked per structure family. Spectra of one cropped
 non-periodic stack depend on the lateral boundary treatment by about 0.02 in T
@@ -221,15 +255,45 @@ on average (up to about 0.2 at sharp resonances), which is why TIFF spectra are
 averaged over crops; 101 frequencies under-resolved their narrow features,
 hence 201.
 
-Longer is not always better. With `-tpml 1.5`, SchoenG (gyroid, 0.64 µm unit
-cell) shows an error that grows exponentially after t ≈ 1150 just above the
-640 nm (1,0) diffraction threshold: T at 641.6 nm is 0.95 at t = 1125, 0.68 at
-1300, and −2.16 at 2000, and band-averaged T never settles (window spread about
-0.02–0.03 over t = 600–1100). GRF shows a weak broadband version from
-t ≈ 600, and a DarkGreen crop one at 592.8 nm. The cause is inferred to be PML
-reflection of grazing diffracted orders; it is not fixed. Use the `MAXT`
-values above rather than longer runs, and treat SchoenG spectra near 640–740 nm
-as uncertain by about 0.03.
+**Late-time growth and the stretched PML.** When the lateral period exceeds the
+wavelength, the PML alone could feed energy back into the film, and the spectrum grew
+exponentially at late times (SchoenG, 641.6 nm: T = −2.18 at t = 2000 with
+`-tpml 1.5`). Voxel runs now use `-pml_stretch 3`, which acts like a PML three times
+thicker at no extra cost. With it that run gives T = 0.985 at t = 2000 with an energy
+balance error of 0.008, the same T as PMLs up to 3.9 micrometers thick at t = 1000.
+Growth in 2D slabs of permittivity 1.1–2.4 (54 cases): 22 with `-tpml 0.5`, 13 with
+`-tpml 1.5`, none with `-tpml 1.5 -pml_stretch 3`. A thin PML with stretching, or
+with a wider air gap, only delays the growth. `-boundary absorber` never grows but reflects
+diffracted orders (T off by 0.005 in the median and up to 0.17); it is kept for comparison
+only. Disk and metal runs keep the unstretched PML unless `-pml_stretch` is given.
+No late growth appeared in 15 voxel films and 4 TIFF crops run to t = 300–4000 with the new
+setting: the change between snapshots kept falling in all of them.
+
+**Accuracy against independent solutions** (RCWA; normal incidence):
+
+- Away from diffraction thresholds the largest error in T falls as 1/res² (disk film,
+  n = 2: 0.21, 0.051, 0.022 at res 50, 100, 150). It sits on narrow resonances, whose
+  wavelengths are shifted by about 0.06% at res 100; their heights are right.
+- Voxel films are simulated slightly blurred: the permittivity is interpolated between voxel
+  centres, so refining `-res` converges to the blurred film, not to sharp cubes. For 10 nm
+  voxels at n = 1.55 the two differ by up to 0.05 in T on a grating and by more on narrow
+  resonances of a film with fine detail (RCWA of both: up to 0.21, 0.006 on average).
+- Against the blurred film, what remains is again a small shift of steep resonances. It does
+  not fall steadily with `-res`: for a film of four different layers (0.47–0.51 micrometers,
+  10 nm voxels, t = 220) the largest error in T was 0.039, 0.030, 0.007 at res 100, 200, 300,
+  and the shift had opposite signs at 100 and 200. Odd and even numbers of pixels per voxel
+  probably converge separately, so test convergence at res 100 and 300, or 200 and 400, and
+  not at 100 and 200.
+- Within about 1% of a threshold λ = L/√(m² + n²), T can be wrong by 0.03–0.07 at any
+  resolution. Orders leaving almost parallel to the film are hardly absorbed by a PML of
+  any thickness; treat these wavelengths as uncertain.
+- Published resonances are reproduced: Bykov & Doskolovich, PRA 92, 013845 (frequency
+  within 6e-5 relative, width within 0.14% at 160 pixels per period), and Dossou et al.,
+  JOSA A 29, 817 (frequencies within 0.0005 in period/wavelength).
+
+Voxel spectra computed before December 2026 also had a seam error when the material did
+not match across the lateral cell edges (T changed by up to 0.53 when a periodic grating
+was shifted sideways). It is fixed; recompute such spectra.
 
 ## Checkpoints: continue an interrupted calculation
 
@@ -239,7 +303,7 @@ a checkpoint resumes time evolution; a reference normalizes the spectrum.
 
 Checkpointing is off by default. For this script, use the included Meep
 checkpoint patch before enabling it, including for dielectric runs because it
-also repairs DFT restoration. Dispersive metals require their auxiliary
+also repairs DFT restoration; without the patch `-checkpoint` is refused. Dispersive metals require their auxiliary
 polarization state to be saved. See `patches/README.md` for patch details.
 The included installer targets a Linux Conda MPI environment and replaces its
 libmeep after making a backup; it needs compilers, Autotools, make, patch,
@@ -283,7 +347,39 @@ It uses the Conda environment's matching MPICH launcher. Do not load a different
 MPI module on top of it. For optimized multi-node production, ask Princeton
 Research Computing to build Meep against the site's MPI and adapt the launcher.
 Check the available Anaconda module if the pinned module name is unavailable.
-This job template has not been executed on Della.
+If the environment was created by path rather than by name, set `FILM_ENV` to that path.
+
+For a voxel film, set the variables in front of `sbatch` (`--export` would split `CROP` at
+its commas), and scale `--time` with `MAXT`:
+
+```bash
+INPUT=/path/film.npz VOXEL_SIZE=0.01 MAXT=200 RUN_DIR=/path/out sbatch della_voxel.slurm
+```
+
+The job writes spectra only (`NO_FIELDS=1`). `run_spectrum.sh` on its own saves the fields at
+every frequency unless `NO_FIELDS=1` is set; for 256³ voxels that is about 56 GB (calculated),
+in memory and again on disk.
+
+Measured requests (AMD EPYC 9654, one node, 10 nm voxels, res 100, real fields, spectra only).
+Times include the reference run:
+
+| Film | Ranks | `--mem-per-cpu` | Peak memory | Wall time per unit of `MAXT` | Expected at `MAXT=200` |
+|---|---|---|---|---|---|
+| 64×64×256 unit cell | 8 | 1G | 2.5 GB | 2.4 s | 0.15 h, 1.2 core-h (one complete run) |
+| One DarkGreen crop (258×57×118) | 16 | 1G | 6 GB | 1.7–3.5 s (eight complete runs) | at `MAXT=2000`: 1.4 h, 22 core-h |
+| 256³ | 16 | 2G | 20 GB | 15–23 s (three complete runs) | 1.2 h, 20 core-h |
+| 256³, faster | 64 | 2G | 54 GB | 9.4 s | 0.6 h, 37 core-h |
+| 512³ | 32 | 8G | 178 GB | 79 s | 4.7 h, 151 core-h |
+| 512³, fewest core-hours tried | 16 | 8G | 108 GB | 156 s (one complete run) | 9 h, 145 core-h |
+
+The 64- and 32-rank rows come from timed runs of 200–1,000 steps, scaled to `MAXT`.
+Request twice the expected time: node speed varies, and without the checkpoint patch a run
+that times out is lost. Memory peaks after the last time step. For other sizes,
+`core-hours = 3.7e-9 × C × (MAXT + 8.4) × (ranks/32)^0.54` with
+`C = 1e6 × Lx × Ly × (h + 3.54)` cells (micrometers, res 100); 25 complete 16-rank runs cost
+0.7–1.5 times this. More than 96 ranks did not speed up 256³ films.
+Core binding and cost-based domain splitting made no measurable difference; Intel Cascade Lake
+nodes were 1.5 times slower.
 
 Setup references (consulted September 16, 2026):
 - [Della](https://researchcomputing.princeton.edu/systems/della)
@@ -300,14 +396,19 @@ saved spectrum table after resuming was 3e-7.
 
 Della compute nodes, Meep 1.31.0 from `environment.yml` with stock libmeep:
 the wrapper with Ag (1 and 2 ranks) and with `EPS=4`, a `-JouleHeating` Ag run,
-a packing-file run, and a dielectric checkpoint write/resume, each compared with
+a packing-file run, each compared with
 the preceding version of the code at `RES=80`. Transmittance, reflectance,
 incident flux, field arrays, and flux HDF5 datasets were identical; the
 absorption column changed by 2.3e-6 relative when ω stopped being rounded to four
 decimals, and the sum-rule error was 5.0e-3. After the file renames, the same
 runs plus square and diamond particles gave numerically identical outputs; only
 the flux-file prefix and the header text changed. These are workflow checks, not a resolution-convergence study;
-`della.slurm` itself was not submitted.
+`della.slurm` has since been run on Della (December 2026).
+
+An earlier version of this section counted a dielectric checkpoint resume with stock
+libmeep as passing. It was not valid: the resumed table was reproducible but wrong (T near
+0, signed R near +1, which still satisfies T + |R| = 1). Stock Meep loses part of the
+Fourier monitors on resume, so `-checkpoint` now exits at startup unless libmeep is patched.
 
 Voxel input (Della, Meep 1.31.0, stock libmeep; job files in `tests/slurm/`):
 all 660 files in the target data set load and match an independent loader voxel
@@ -330,12 +431,6 @@ reference implementations on synthetic data. On `DarkGreen.tif` (lateral 75 x 14
 voxels) the default offset separation (18 voxels) admits 4 crops;
 `MIN_OFFSET_SEP=17` gives 5.
 
-Convergence runs for `MAXT` (Della, 32–96 ranks, `-snapshot_dt 25`, all other
-settings as the voxel example): SHU φ₂ = 0.45 and 0.05 to t = 1000, GRF to 1000,
-SquareChannel and SchoenG to 2000 (one full 256³ cell of about 4×10⁷ grid cells
-each), and four DarkGreen crops to 2000. None met the DFT stopping criterion. At
-the recommended `MAXT` one 256³ structure costs about 55–76 core-hours (SHU, GRF;
-1.7–2.4 h on 32 cores, about 40 GB) or about 370–450 core-hours (periodic
-benchmarks); 32, 64, and 96 ranks give identical spectra, and 96 ranks cut wall
-time about 2.8× at similar core-hours. Snapshots showed which settled times
-the table above uses.
+Convergence runs for `MAXT` (Della, December 2026, 16 ranks, `-snapshot_dt 25`, all other
+settings as the voxel example with `-no_fields`): the 14 films other than the φ₂ = 0.5 gyroid and
+the four DarkGreen crops, for the times in the table. None met the DFT stopping criterion.

@@ -15,17 +15,16 @@ cell (k_point = 0) at resolution = k / voxel_size, k = 1, 2, do_averaging False
 
   A. (averaging off) Yee nodes of E_x, E_y, E_z, modelled as (m or m + 1/2) / res
      from the origin: fields.get_chi1inv at every node equals 1/eps of
-     get_epsilon_grid and of a cell-centred, trilinear, edge-clamped numpy
-     model (<= 1e-9) off the seam planes; no E_x (E_y) node lies on an x (y)
+     get_epsilon_grid (off the seam planes) and of a cell-centred, trilinear,
+     laterally periodic numpy model at every node (<= 1e-9); no E_x (E_y) node lies on an x (y)
      voxel face.  Reported: fraction of nodes on lateral faces per axis, seam
      plane mismatch, fraction of face nodes carrying a solid/void blend.
   B. get_epsilon() over one lateral period: no sample on a lateral voxel face,
      bulk samples (voxel and 26 periodic neighbours of one phase) exact, and
      (averaging off) nearest-phase solid fraction within FRACTION_TOL.
   C. Periodic wrap: the film rolled by whole voxels in x and y.  get_epsilon
-     bulk samples must be identical; per component, every node whose chi1inv
-     differs from the rolled one must lie within half a voxel of a seam plane
-     (MaterialGrid's clamp zone).  Counts are reported.
+     and the chi1inv of every component must be identical at every node,
+     seams included.
 
 Part 3 (Meep): aligned_z_center for k = 1, 2 and cell heights with even, odd
 and non-integer pixel counts, three requested centres.  An independent sharp
@@ -98,10 +97,15 @@ def synthetic_film(nx: int = 12, ny: int = 10, nz: int = 8) -> np.ndarray:
 
 
 def material_model(w: np.ndarray, xs: np.ndarray, ys: np.ndarray, zs: np.ndarray) -> np.ndarray:
-	"""Cell-centred, trilinear, edge-clamped weight u at block-relative voxel coordinates (outside z -> 0)."""
+	"""Cell-centred trilinear weight u at voxel coordinates: periodic in x and y, edge-clamped in z (outside z -> 0)."""
 	assert w.ndim == 3 and xs.ndim == ys.ndim == zs.ndim == 1, "material_model: bad shapes"
 	per_axis = []
-	for n, c in zip(w.shape, (xs, ys, zs)):
+	for axis, (n, c) in enumerate(zip(w.shape, (xs, ys, zs))):
+		if axis < 2:
+			s = c - 0.5
+			i0 = np.floor(s).astype(int)
+			per_axis.append((i0 % n, (i0 + 1) % n, s - i0))
+			continue
 		s = np.clip(c - 0.5, 0.0, n - 1.0)
 		i0 = np.minimum(np.floor(s).astype(int), n - 1)
 		i1 = np.minimum(i0 + 1, n - 1)
@@ -184,7 +188,7 @@ def build_sim(a: np.ndarray, k: int, avg: bool, z_center: float = 0.0, cell_z: f
 									   z_center, do_averaging=avg)
 	cz = cell_z if cell_z > 0 else h + 12*VOXEL_SIZE
 	sim = mp.Simulation(cell_size=mp.Vector3(Lx, Ly, cz), resolution=k/VOXEL_SIZE, geometry=geom,
-						k_point=mp.Vector3())
+						k_point=mp.Vector3(), ensure_periodicity=False)
 	sim.init_sim()
 	return sim
 
@@ -297,10 +301,10 @@ def test_placement(a: np.ndarray, k: int, avg: bool, out: Dict) -> None:
 			im = 1.0/(EPS_VOID + (EPS_SOLID - EPS_VOID)*um)
 			d_grid = np.abs(ci - ie)
 			d_model = np.abs(ci - im)
-			check(float(d_grid[~seam].max()) <= 1e-9 and float(d_model[~seam].max()) <= 1e-9,
-				  "{0} A {1}: chi1inv at modelled Yee nodes == 1/get_epsilon_grid == cell-centred trilinear model off the "
-				  "seam planes (max {2:.2e}, {3:.2e}; {4} nodes)".format(tag, comp, float(d_grid[~seam].max()),
-				  float(d_model[~seam].max()), int((~seam).sum())))
+			check(float(d_grid[~seam].max()) <= 1e-9 and float(d_model.max()) <= 1e-9,
+				  "{0} A {1}: chi1inv == 1/get_epsilon_grid off the seam planes (max {2:.2e}) and == periodic trilinear model "
+				  "at every node (max {3:.2e}; {4} nodes)".format(tag, comp, float(d_grid[~seam].max()),
+				  float(d_model.max()), d_model.size))
 			seam_grid = float(d_grid[seam].max()) if seam.any() else 0.0
 			seam_model = float(d_model[seam].max()) if seam.any() else 0.0
 			fx, fy = float(nd["face_x"].mean()), float(nd["face_y"].mean())
@@ -313,7 +317,7 @@ def test_placement(a: np.ndarray, k: int, avg: bool, out: Dict) -> None:
 								  "seam_node_fraction": float(seam.mean()), "seam_max_vs_grid": seam_grid,
 								  "seam_max_vs_model": seam_model, "blended_face_node_fraction": float(blend.mean())}
 			print("INFO {0} A {1}: nodes on lateral voxel faces: along x {2:.3f}, along y {3:.3f}; seam-plane nodes {4:.4f} "
-				  "(max |chi1inv - 1/eps_grid| {5:.3g}, vs clamped model {6:.3g}); face nodes with a solid/void blend {7:.4f}".format(
+				  "(max |chi1inv - 1/eps_grid| {5:.3g}, vs periodic model {6:.3g}); face nodes with a solid/void blend {7:.4f}".format(
 				  tag, comp, fx, fy, float(seam.mean()), seam_grid, seam_model, float(blend.mean())), flush=True)
 
 	# ----- B: get_epsilon() over the film vs the voxel layout -----
@@ -361,7 +365,7 @@ def test_placement(a: np.ndarray, k: int, avg: bool, out: Dict) -> None:
 		r = {"get_epsilon_differ_fraction": float(np.mean(dd > 1e-9)), "get_epsilon_max_abs_diff": float(dd.max()),
 			 "nearest_phase_differ_fraction": float(np.mean(
 				 (e2 > 0.5*(EPS_SOLID + EPS_VOID)) != (rolled > 0.5*(EPS_SOLID + EPS_VOID))))}
-		check(float(dd[bulk2].max()) <= 1e-9,
+		check(float(dd[bulk2].max()) <= 1e-9 and (avg or float(dd.max()) <= 1e-9),
 			  "{0} C: roll ({1},{2}) voxels: get_epsilon bulk samples identical (max {3:.2e}); all samples differ fraction "
 			  "{4:.4f}, max diff {5:.3f}, nearest-phase differ {6:.4f}".format(tag, sx, sy, float(dd[bulk2].max()),
 			  r["get_epsilon_differ_fraction"], r["get_epsilon_max_abs_diff"], r["nearest_phase_differ_fraction"]))
@@ -386,8 +390,8 @@ def test_placement(a: np.ndarray, k: int, avg: bool, out: Dict) -> None:
 				print("INFO {0} C: roll ({1},{2}) {3} nodes differ: {4} of {5} ({6:.4f}); on a seam plane {7}; within half a "
 					  "voxel of a seam (clamp zone) {8}; elsewhere {9}".format(tag, sx, sy, comp, int(dn.sum()), dn.size,
 					  float(dn.mean()), int((dn & plane).sum()), int((dn & clamp).sum()), int(outside.sum())), flush=True)
-				check(int(outside.sum()) == 0, "{0} C: roll ({1},{2}) {3}: every differing node lies within half a voxel "
-					  "of a seam plane".format(tag, sx, sy, comp))
+				check(not dn.any(), "{0} C: roll ({1},{2}) {3}: chi1inv identical at every node, seams included".format(
+					  tag, sx, sy, comp))
 		rec["roll"]["{0},{1}".format(sx, sy)] = r
 	out[tag] = rec
 
@@ -431,7 +435,7 @@ def test_z_alignment(k: int, cell_z: float, out: Dict) -> None:
 		shift_px = (zc - requested)*res
 		faces_px = (zc - h/2 + np.arange(prof.size + 1)*VOXEL_SIZE)*res
 		arith = float(np.abs(faces_px - np.floor(faces_px) - 0.5).max())
-		check(abs(shift_px) <= 0.5 + 1e-9 and arith < 1e-6,
+		check(abs(shift_px) <= 0.5 + vg.FACE_NUDGE_PX + 1e-9 and arith < 1e-6,
 			  "{0} request {1:+.4f}: shift {2:+.4f} px (<= 0.5), every z face at m + 1/2 px (max dev {3:.1e})".format(
 				  tag, requested, shift_px, arith))
 		sim = build_sim(a, k, False, z_center=zc, cell_z=cell_z)
@@ -481,6 +485,32 @@ def test_z_alignment(k: int, cell_z: float, out: Dict) -> None:
 		check(True, "{0}: aligned_z_center rejects a film taller than the cell".format(tag))
 	out[tag] = rec
 
+
+def test_outer_faces() -> None:
+	"""E_z samples on the outer film faces: always void at the bottom, film at the top.
+
+	The faces sit exactly on E_z samples, so without a tie-break rounding in the cell height
+	decides; counting both as film adds one E_z layer.  Cell heights as in film_transmittance.py.
+	"""
+	settings = [(res, nz, 4.83805268653, tpml, 0.3) for res in (20, 40, 80, 160) for nz in (14*res//20,) for tpml in (0.5,)]
+	settings += [(100, nz, 8.0553657784, tpml, gap) for nz in (30, 75, 118, 256) for tpml in (0.5, 1.5, 3.0) for gap in (0.3, 1.0)]
+	import meep as mp
+	wrong = []
+	for res, nz, kmin, tpml, gap in settings:
+		voxel, h = 1.0/res, nz*(1.0/res)
+		pml = tpml*(2.0*np.pi/kmin)
+		z_min, z_max = -0.2 - gap - pml, (h + 0.4) + gap + pml
+		zc = vg.aligned_z_center(0.5*h - (z_min + z_max)/2, h, res, z_max - z_min)
+		Lx, Ly, _, geometry = vg.film_geometry(np.ones((2, 2, nz), bool), voxel, mp.Medium(epsilon=EPS_SOLID),
+			mp.Medium(epsilon=EPS_VOID), zc)
+		sim = mp.Simulation(cell_size=mp.Vector3(Lx, Ly, z_max - z_min), geometry=geometry, resolution=res,
+			k_point=mp.Vector3(), boundary_layers=[mp.PML(pml, direction=mp.Z)], ensure_periodicity=False)
+		sim.init_sim()
+		eps = [1.0/sim.fields.get_chi1inv(mp.Ez, mp.Z, mp.vec(0, 0, z)).real for z in (zc - 0.5*h, zc + 0.5*h)]
+		if not np.allclose(eps, [EPS_VOID, EPS_SOLID], rtol=0, atol=1e-6):
+			wrong.append((res, nz, tpml, gap, [round(e, 3) for e in eps]))
+	check(not wrong, "outer faces: bottom E_z sample void, top film, in all {0} cells (wrong: {1})".format(len(settings), wrong))
+
 # ============================================================
 # __main__
 # ============================================================
@@ -519,6 +549,7 @@ if __name__ == "__main__":
 		for k in (1, 2):
 			for extra in (0.0, 1.0, 0.5):
 				test_z_alignment(k, 0.30 + extra*VOXEL_SIZE/k, results)
+		test_outer_faces()
 		if args.json:
 			with open(args.json, "w") as fh:
 				json.dump(results, fh, indent=1)

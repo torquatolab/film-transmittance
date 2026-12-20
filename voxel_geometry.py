@@ -18,34 +18,30 @@ tests/test_voxel_geometry.py and the P2 exploration jobs):
   exactly 1/2 on a face shared by a solid and a void voxel.
 - Within half a voxel of a block face the value is CLAMPED to the edge voxel
   (no wrap-around); outside the block the default material (vacuum) applies.
-  Across the periodic x/y boundary the voxels meet through the copies Meep adds
-  with Simulation(ensure_periodicity=True) (the default).
+  film_geometry therefore pads the array with PAD wrapped voxels on each lateral
+  side, which puts the clamped zone outside the cell.  This needs
+  Simulation(ensure_periodicity=False), so Meep adds no overlapping copies.
 - The flat weight index is C order over [x, y, z] (x slowest), i.e.
   weights.flatten() of the oriented array.
 
 Therefore the weights are the voxel indicator itself, with grid_size equal to
-the oriented shape: each voxel's sample lies at its own centre, which is a
+the (padded) oriented shape: each voxel's sample lies at its own centre, which is a
 Meep pixel centre when resolution = k / voxel_size and the grid lines coincide
 with voxel faces.  Measured consequences (P2 report, Slurm jobs cited there):
 
 - Voxel centres and interior faces are exact: fields.get_chi1inv() at every
   E_x, E_y, E_z node equals 1/epsilon of get_epsilon_grid() and of the model
-  "cell-centred, trilinear, clamped" to 3e-15 off the seam planes,
-  and every get_epsilon() sample whose voxel and 26 neighbours share a phase
+  "cell-centred, trilinear, laterally periodic", and every get_epsilon() sample whose voxel and 26 neighbours share a phase
   is exact, including next to the periodic seams.
 - beta = 0 (no projection) is deliberate.  beta = inf with do_averaging=False
   turns the u = 1/2 face nodes into void, shrinking every solid run by one
   node row; with do_averaging=True the result is identical to beta = 0.
 - Nothing is upsampled: an m-fold upsample costs m^3 memory, and a
   473 x 356 x 541 stack is already 0.7 GB of float64 weights per rank.
-- Periodic seam: MaterialGrid clamps to the edge voxel within half a voxel of
-  the block edge instead of wrapping, so nodes in that zone (at k = 1 only
-  the seam plane itself, which E_y/E_z (x seam) and E_x/E_z (y seam) nodes
-  occupy; at k = 2 also the E_x (E_y) nodes a quarter voxel from the x (y)
-  seam) take one voxel's value instead of the periodic blend.  A film rolled
-  by whole voxels therefore differs from the rolled chi1inv at 0-3.5 % of the
-  nodes, all inside that zone, never elsewhere (tests/test_voxel_geometry.py
-  check C, P2 job 14009948).
+- Periodic seam: a film rolled by whole voxels has exactly the rolled chi1inv at
+  every node (tests/test_voxel_geometry.py check C).  Until December 2026 the
+  array was not padded, and nodes within half a voxel of the cell edge took one
+  voxel's value instead of the periodic blend.
 - Meep grid (measured, explore/e8, job 14009633): with the cell centred at
   the origin, the Yee nodes sit at fixed multiples of dx = 1/resolution from
   the origin, independent of the parity of the cell's pixel count (an odd
@@ -67,8 +63,12 @@ with voxel faces.  Measured consequences (P2 report, Slurm jobs cited there):
   on the 7-layer voxel stack, faces on the nodes gave max |dT| 0.037 (res
   100), faces midway 0.005 (P2 slab jobs 14009198, 14009799; the latter for
   both parities of the cell's z pixel count).  E_z nodes then lie on the z
-  faces; exactly on the film's outer faces (the block boundary) Meep may put
-  such a node inside or outside the block depending on float rounding.
+  faces.  On the film's two outer faces (the block boundary) float rounding
+  would decide whether such a node is film, and counting both adds one E_z
+  layer (resonance shift 0.37 % on a grating at 40 px/um), so the film is
+  placed FACE_NUDGE_PX higher: the bottom node is always void, the top film.
+  Together they carry 1/eps_void + 1/eps_solid, the correct average of 1/eps
+  for a field normal to the two faces.
 - do_averaging=True (-interface_averaging) is not recommended: MaterialGrid
   smoothing of 0/1 voxel weights overshoots (epsilon 0.947 < 1 next to a
   face) and a 7-layer voxel stack converged worse than without it.
@@ -96,6 +96,12 @@ import numpy as np
 # Module-level only so the comparison tests can override it.
 PROJECTION_BETA: float = 0.0
 PROJECTION_ETA: float = 0.5
+# Upward shift of the film, in pixels, that keeps the outer z faces off the E_z samples.  Far above
+# rounding error (~1e-12) and far too small to change a spectrum.
+FACE_NUDGE_PX: float = 1e-8
+# Wrapped voxels added on each lateral side.  One is not enough for odd counts: the block is
+# shifted by half a voxel (A2) and Meep's grid nodes extend half a pixel past the cell edge.
+PAD: int = 2
 
 # ============================================================
 # ORIENTATION
@@ -145,9 +151,27 @@ def orient(voxels: np.ndarray, normal_axis: int = 0, crop: Optional[Sequence] = 
 # GEOMETRY
 # ============================================================
 
+def lateral_period(oriented: np.ndarray) -> tuple:
+	"""Smallest exact periods (px, py), in voxels, of an oriented [x, y, z] array along x and y.
+
+	A period divides the array length, so the reduced cell tiles the original exactly.
+	Returns the full lengths when the array does not repeat.
+	"""
+	periods = []
+	for axis in (0, 1):
+		n = oriented.shape[axis]
+		v = np.moveaxis(oriented, axis, 0)
+		periods.append(next(p for p in range(1, n+1)
+							if n % p == 0 and np.array_equal(v[p:], v[:n-p])))
+	return tuple(periods)
+
+
 def film_geometry(oriented: np.ndarray, voxel_size: float, medium_solid: mp.Medium, medium_void: mp.Medium,
 				  z_center: float, do_averaging: bool = False) -> Tuple[float, float, float, List]:
-	"""Build the film as one MaterialGrid block.
+	"""Build the film as one MaterialGrid block, PAD voxels wider than the cell on each lateral side.
+
+	The caller must use Simulation(ensure_periodicity=False): the padding already makes the
+	film periodic, and Meep's shifted copies would overlap the cell with their clamped edges.
 
 	Parameters
 	----------
@@ -175,14 +199,15 @@ def film_geometry(oriented: np.ndarray, voxel_size: float, medium_solid: mp.Medi
 		raise ValueError("film_geometry: voxel_size must be > 0, got {0!r}".format(voxel_size))
 	nx, ny, nz = oriented.shape
 	Lx, Ly, h = voxel_size*nx, voxel_size*ny, voxel_size*nz
-	# Cell-centred samples: one weight per voxel, C order over [x, y, z].
-	weights = np.ascontiguousarray(oriented, dtype=bool).astype(np.float64)
-	grid = mp.MaterialGrid(mp.Vector3(nx, ny, nz), medium_void, medium_solid,
+	# Cell-centred samples: one weight per voxel, C order over [x, y, z], plus PAD voxels
+	# from the opposite face on each lateral side so interpolation at the cell edge is periodic.
+	weights = np.pad(np.asarray(oriented, dtype=bool), ((PAD, PAD), (PAD, PAD), (0, 0)), mode="wrap").astype(np.float64)
+	grid = mp.MaterialGrid(mp.Vector3(nx + 2*PAD, ny + 2*PAD, nz), medium_void, medium_solid,
 						   weights=weights, do_averaging=bool(do_averaging),
 						   beta=PROJECTION_BETA, eta=PROJECTION_ETA)
 	# A2: lateral voxel faces on the m * voxel_size lattice for either parity (rigid periodic translation)
 	center = mp.Vector3(-(nx % 2)*voxel_size/2, -(ny % 2)*voxel_size/2, z_center)
-	block = mp.Block(center=center, size=mp.Vector3(Lx, Ly, h), material=grid)
+	block = mp.Block(center=center, size=mp.Vector3(Lx + 2*PAD*voxel_size, Ly + 2*PAD*voxel_size, h), material=grid)
 	return Lx, Ly, h, [block]
 
 
@@ -207,7 +232,8 @@ def aligned_z_center(z_center: float, h: float, resolution: float, cell_z: float
 	-------
 	float
 		z_center + s with |s| <= 0.5 / resolution such that the bottom face
-		z_center + s - h / 2 equals (m + 1/2) / resolution for an integer m.
+		z_center + s - h / 2 equals (m + 1/2) / resolution for an integer m,
+		plus FACE_NUDGE_PX / resolution (see module docstring).
 	"""
 	for name, val in (("z_center", z_center), ("h", h), ("resolution", resolution), ("cell_z", cell_z)):
 		if not np.isfinite(val):
@@ -223,4 +249,4 @@ def aligned_z_center(z_center: float, h: float, resolution: float, cell_z: float
 	if abs(shifted) + 0.5*h > 0.5*cell_z + 1e-12:
 		raise ValueError("aligned_z_center: film [{0:g}, {1:g}] does not fit in the cell of height {2:g}".format(
 			shifted - 0.5*h, shifted + 0.5*h, cell_z))
-	return float(shifted)
+	return float(shifted + FACE_NUDGE_PX/resolution)

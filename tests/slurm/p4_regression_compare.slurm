@@ -10,5 +10,5 @@
 #SBATCH --output=/scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p4/%x-%j.out
 set -uo pipefail
 export PATH=/scratch/gpfs/TORQUATO/sd2402/conda_envs/film-meep/bin:$PATH
-CODE=${CODE:-/scratch/gpfs/TORQUATO/sd2402/film-worktrees/p4}
+CODE=${CODE:-${SLURM_SUBMIT_DIR:?Submit from the repository root}}
 python "$CODE/tests/test_field_output.py" regression /scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p4/out_reg /scratch/gpfs/TORQUATO/sd2402/film-audit/out_new

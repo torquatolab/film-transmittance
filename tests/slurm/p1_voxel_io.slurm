@@ -16,7 +16,7 @@
 # in the film-meep env (no structural_color code imported) and compares.
 
 set -euo pipefail
-WT=${WT:-/scratch/gpfs/TORQUATO/sd2402/film-worktrees/p1}
+WT=${WT:-${SLURM_SUBMIT_DIR:?Submit from the repository root}}
 OUT=${OUT:-/scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p1}
 BEETLE=/home/sd2402/torquato-scratch-sd2402/structural_color/beetle/bin/python
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1

@@ -17,7 +17,7 @@
 set -euo pipefail
 export PATH=/scratch/gpfs/TORQUATO/sd2402/conda_envs/film-meep/bin:$PATH
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
-repo=${REPO:-/scratch/gpfs/TORQUATO/sd2402/film-worktrees/p2}
+repo=${REPO:-${SLURM_SUBMIT_DIR:?Submit from the repository root}}
 np=${SLURM_NTASKS:-1}
 mpirun -np "$np" python -c "import meep as mp; assert mp.count_processors() == $np, 'MPI rank count mismatch'"
 mpirun -np "$np" python "$repo/tests/test_voxel_slab.py" --outdir /scratch/gpfs/TORQUATO/sd2402/film-audit/voxel/p2/grating \

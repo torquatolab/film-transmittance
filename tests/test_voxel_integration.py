@@ -174,7 +174,7 @@ def check_z_alignment(meta, log, res):
 	frac = bottom_px - np.floor(bottom_px)
 	print("film z centre {0:.12g}, shift {1:+.6e} ({2:+.4f} px), bottom face at {3:.9f} px".format(
 		zc, shift, shift*res, bottom_px))
-	check(abs(frac - 0.5) <= 1e-6 and abs(shift) <= 0.5/res + 1e-12,
+	check(abs(frac - 0.5) <= 1e-6 and abs(shift) <= 0.5/res + 1e-9, # allows voxel_geometry.FACE_NUDGE_PX
 		  "film bottom face at (m + 1/2) px (frac {0:.9f}), |shift| {1:.3e} <= 0.5/res".format(frac, abs(shift)))
 	check("voxel film z centre" in log, "log prints the film z shift")
 
@@ -316,6 +316,18 @@ def cmd_wrapper(work):
 		  or "stopped: dft converged" in open(os.path.join(out, "sample_trans-x.txt")).read(),
 		  "wrapper: header stopped line consistent with the -maxt 200 warning")
 	check(err <= 0.01, "wrapper energy balance {0:.3e} <= 0.01".format(err))
+
+	# NO_FIELDS=1: same spectrum, no field files (the default run above writes them)
+	spectra = os.path.join(work, "spectra_only")
+	rc, log = run(["bash", wrap, spectra], work, "spectra_only.out", dict(env, NO_FIELDS="1"))
+	check(rc == 0, "run_spectrum.sh NO_FIELDS=1 rc={0}".format(rc))
+	if rc != 0:
+		return
+	n_full, n_none = (len(glob.glob(os.path.join(d, "sample__ka-*.npy"))) for d in (out, spectra))
+	check(n_full == 201 and n_none == 0, "field files: default {0}, NO_FIELDS=1 {1}".format(n_full, n_none))
+	a, b = (np.loadtxt(os.path.join(d, "sample_trans-x.txt")) for d in (out, spectra))
+	check(a.shape == b.shape and np.abs(a - b).max() <= 1e-6,
+		  "NO_FIELDS=1 spectrum equals the default one (max difference {0:.1e})".format(np.abs(a - b).max()))
 
 
 # ---------------------------------------------------------------- -normal_axis 2
