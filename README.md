@@ -155,7 +155,7 @@ example is unchanged.
 | SHU packings (`data/shu`, 256³) | 200 | t = 150 (dense, φ₂ = 0.45), 50 (dilute, φ₂ = 0.05) (400) |
 | GRF, 256³ | 200 | 125 (800) |
 | DHU and DRM, 192³ | 200 | 150 and 100 (400) |
-| MRJ, 512³ | 350, provisional | 250 (only 300, too short to confirm) |
+| MRJ, 512³ | 350 | 250 (500) |
 | Periodic: gyroid, Schwarz P and D, square channel | 2500 | 575–1950 (2000–4000), see below |
 | Periodic: circular channel | 2800 | 2250 (4000) |
 | TIFF stacks, crop-averaged spectrum | 2000 | 1600 for the average of 4 DarkGreen crops (3000) |
@@ -266,7 +266,7 @@ Growth in 2D slabs of permittivity 1.1–2.4 (54 cases): 22 with `-tpml 0.5`, 13
 with a wider air gap, only delays the growth. `-boundary absorber` never grows but reflects
 diffracted orders (T off by 0.005 in the median and up to 0.17); it is kept for comparison
 only. Disk and metal runs keep the unstretched PML unless `-pml_stretch` is given.
-No late growth appeared in 15 voxel films and 4 TIFF crops run to t = 300–4000 with the new
+No late growth appeared in 15 voxel films and 4 TIFF crops run to t = 400–4000 with the new
 setting: the change between snapshots kept falling in all of them.
 
 **Accuracy against independent solutions** (RCWA; normal incidence):
@@ -369,10 +369,10 @@ Times include the reference run:
 | One DarkGreen crop (258×57×118) | 16 | 1G | 6 GB | 1.7–3.5 s (eight complete runs) | at `MAXT=2000`: 1.4 h, 22 core-h |
 | 256³ | 16 | 2G | 20 GB | 15–23 s (three complete runs) | 1.2 h, 20 core-h |
 | 256³, faster | 64 | 2G | 54 GB | 9.4 s | 0.6 h, 37 core-h |
-| 512³ | 32 | 8G | 178 GB | 79 s | 4.7 h, 151 core-h |
+| 512³ | 32 | 8G | 178 GB | 79–80 s (one complete run) | 4.7 h, 151 core-h |
 | 512³, fewest core-hours tried | 16 | 8G | 108 GB | 156 s (one complete run) | 9 h, 145 core-h |
 
-The 64- and 32-rank rows come from timed runs of 200–1,000 steps, scaled to `MAXT`.
+The 64-rank row comes from timed runs of 200–1,000 steps, scaled to `MAXT`.
 Request twice the expected time: node speed varies, and without the checkpoint patch a run
 that times out is lost. Memory peaks after the last time step. For other sizes,
 `core-hours = 3.7e-9 × C × (MAXT + 8.4) × (ranks/32)^0.54` with
