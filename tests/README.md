@@ -23,3 +23,16 @@ cannot see `/tmp`. Launch MPI with the environment's `mpirun`, not `srun python`
 | `test_average_spectra.py` | `average_spectra.py` means, spreads, bands, maxt-ceiling flags and rejections on synthetic tables |
 
 Every script exits nonzero on failure.
+
+`test_reflectance_colour.py` is different: a pytest module for
+`reflectance_colour.py` with Hypothesis property tests. It needs no Meep, data
+set or Slurm, and runs on a login node in under a minute:
+
+```bash
+pip install -r requirements-dev.txt   # pytest and hypothesis
+python -m pytest -q tests/test_reflectance_colour.py
+python -m pytest -q tests/test_reflectance_colour.py --hypothesis-profile=thorough
+```
+
+`tests/conftest.py` defines the `dev` (default), `ci` and `thorough` profiles and
+keeps pytest from collecting the validation scripts above.

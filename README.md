@@ -21,6 +21,7 @@ film; see "Voxel input" below.
 | `voxel_crop.py` | Chooses lateral crops of a non-periodic stack with well-matching faces |
 | `run_crops.sh` | Voxel input: runs `run_spectrum.sh` on several crops of one stack and averages them |
 | `average_spectra.py` | Mean and crop-to-crop spread of several spectrum tables, plus band averages |
+| `reflectance_colour.py` | Colour of a reflectance spectrum: CIE XYZ, chromaticity, luminous reflectance, sRGB, half-reflectance edge |
 | `tests/` | Validation scripts and Della job files used to check the voxel input (see `tests/README.md`) |
 | `examples/one_disk.txt` | Example pattern: one disk per square unit cell |
 | `patches/` | Optional Meep patch and installer needed for checkpoint/restart |
@@ -49,6 +50,8 @@ The example is one silver cylinder per 0.2 by 0.2 micrometer unit cell, area
 fraction 0.2, thickness 0.1 micrometer, x polarization, wavelengths 0.8–1.2
 micrometers. `film_fdtd_utils.py` is the only local Python dependency. NumPy and Meep
 (including its material library) are required; matplotlib supports optional plots.
+`reflectance_colour.py` also needs colour-science (in `environment.yml`; in an existing
+environment, `pip install colour-science`).
 
 ## Why two runs?
 
@@ -295,6 +298,38 @@ Voxel spectra computed before December 2026 also had a seam error when the mater
 not match across the lateral cell edges (T changed by up to 0.53 when a periodic grating
 was shifted sideways). It is fixed; recompute such spectra.
 
+## Colour from a reflectance spectrum
+
+`reflectance_colour.py` turns spectrum tables into colours. It reads a
+`*_trans-<pol>.txt` table, a `-snapshot_dt` snapshot, or a crop mean from
+`average_spectra.py`, and takes the physical reflectance as the negative of the
+signed reflectance column (`reflectance`, or `R_mean` in a mean table).
+
+```bash
+python reflectance_colour.py results/sample_trans-x.txt
+python reflectance_colour.py results-crops/mean_trans-x.txt other/sample_trans-x.txt \
+    --names "Film A" "Film B" --csv colours.csv --plot colours.png
+```
+
+For each table it prints, and with `--csv` saves:
+
+| Column | Meaning |
+|---|---|
+| `Y` | Luminous reflectance (0 to 1; 1 for a perfect reflector) |
+| `x`, `y` | CIE 1931 chromaticity |
+| `X`, `Z` | The other two tristimulus values, on the same scale as `Y` |
+| `sRGB` | Display colour as `#rrggbb` (clipped to the sRGB gamut) |
+| `edge_nm` | Half-reflectance edge: where the 11-sample running mean of R first falls to half its 400–480 nm mean; `inf` if it never does, `nan` if R is zero over 400–480 nm |
+
+Colours use the CIE 1931 2° observer and the D65 illuminant, with R clipped to
+[0, 1] and interpolated onto 5 nm steps; the table must cover 380–780 nm (the
+voxel example's range). `--plot` draws a swatch per table and their positions
+on the chromaticity diagram. Average crops with `average_spectra.py` first: the
+colour of a crop mean is not the mean of crop colours. The edge locates the
+long-wavelength fall of a broad blue or green reflection in a speckled
+single-configuration spectrum; it cannot be found within five samples (about
+20 nm) of 780 nm.
+
 ## Checkpoints: continue an interrupted calculation
 
 Checkpoints save the simulation state and accumulated Fourier fields so a long
@@ -434,3 +469,11 @@ voxels) the default offset separation (18 voxels) admits 4 crops;
 Convergence runs for `MAXT` (Della, December 2026, 16 ranks, `-snapshot_dt 25`, all other
 settings as the voxel example with `-no_fields`): the 14 films other than the φ₂ = 0.5 gyroid and
 the four DarkGreen crops, for the times in the table. None met the DFT stopping criterion.
+
+Colour (`tests/test_reflectance_colour.py`, pytest with Hypothesis, no Meep): a perfect
+reflector gives Y = 1 and the D65 white point; XYZ agrees within 0.001 with a direct
+sum over the CIE tables, scales linearly with R and changes by less than 0.002 between 201 and 1001 samples; a
+narrow band at 550 nm lies within 0.01 of the spectral locus; both table formats and
+the `-JouleHeating` layout read back to the table's precision. On 128 spectra from the December 2026
+structural-colour runs, the colours equal those of the analysis scripts the module was
+taken from; the half-reflectance edge differs on two (see `DEFECTS.md`, D-002).
